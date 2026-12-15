@@ -2,9 +2,9 @@ name: refresh profile stats
 
 on:
   schedule:
-    # Hourly. GitHub's scheduler is best-effort and skips or delays many slots,
-    # so the old every-6-hours cron often meant one refresh a day or less.
-    - cron: "23 * * * *"
+    # Twice a day: 01:37 and 13:37 UTC (07:07 and 19:07 IST).
+    # Odd minutes avoid the top-of-hour rush when GitHub delays or skips scheduled runs.
+    - cron: "37 1,13 * * *"
   workflow_dispatch:
   push:
     branches: [main]
