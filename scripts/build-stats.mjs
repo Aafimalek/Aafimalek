@@ -2,22 +2,38 @@
 // Run from the repo root: node scripts/build-stats.mjs
 // Uses $GITHUB_TOKEN (set in Actions) or falls back to `gh auth token` locally.
 // Only public data is shown; private work appears as one aggregate count.
-import { writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
 import { execSync } from "node:child_process";
 
 const LOGIN = "Aafimalek";
 const DAYS = 90;
 const token = process.env.GITHUB_TOKEN || execSync("gh auth token").toString().trim();
 
-async function gql(query, variables = {}) {
-  const res = await fetch("https://api.github.com/graphql", {
-    method: "POST",
-    headers: { Authorization: `bearer ${token}`, "Content-Type": "application/json", "User-Agent": "profile-stats" },
-    body: JSON.stringify({ query, variables }),
+// GitHub's API sometimes answers with a 502 HTML page or a "Something went wrong" error. Retry those.
+async function withRetry(what, fn, tries = 5) {
+  for (let i = 1; ; i++) {
+    try { return await fn(); }
+    catch (err) {
+      if (i >= tries) throw err;
+      console.warn(`${what} failed (attempt ${i}/${tries}): ${String(err.message).slice(0, 200)}`);
+      await new Promise((r) => setTimeout(r, 2000 * 2 ** (i - 1)));
+    }
+  }
+}
+
+function gql(query, variables = {}) {
+  return withRetry("GraphQL", async () => {
+    const res = await fetch("https://api.github.com/graphql", {
+      method: "POST",
+      headers: { Authorization: `bearer ${token}`, "Content-Type": "application/json", "User-Agent": "profile-stats" },
+      body: JSON.stringify({ query, variables }),
+    });
+    const body = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${body}`);
+    const json = JSON.parse(body);
+    if (json.errors) throw new Error(JSON.stringify(json.errors));
+    return json.data;
   });
-  const json = await res.json();
-  if (json.errors) throw new Error(JSON.stringify(json.errors));
-  return json.data;
 }
 
 // ------------------------------------------------------------------ content you may want to edit
@@ -44,13 +60,13 @@ const GAMES = [
   { repo: "rl_snake_game", name: "rl_snake_game", tag: "DQN", desc: "A snake that learned not to bite itself" },
   { repo: "flappy_bird_AI", name: "flappy_bird_AI", tag: "NEAT", desc: "Evolved a bird that finally gets gravity" },
 ];
-const STACK = [ // [label, simple-icons slug or null] - every entry shows up in my public repos
-  ["ML & training", [["PyTorch", "pytorch"], ["TensorFlow", "tensorflow"], ["Keras", "keras"], ["scikit-learn", "scikitlearn"], ["Transformers", "huggingface"], ["Unsloth", null], ["TRL", null], ["OpenCV", "opencv"], ["Gymnasium", null]]],
-  ["LLMs & agents", [["LangGraph", "langgraph"], ["LangChain", "langchain"], ["CrewAI", "crewai"], ["MCP", "modelcontextprotocol"], ["Ollama", "ollama"], ["Groq", null], ["OpenAI", null], ["Gemini", "googlegemini"], ["Claude", "claude"], ["LiveKit", "livekit"]]],
-  ["Data & retrieval", [["pandas", "pandas"], ["NumPy", "numpy"], ["ChromaDB", null], ["FAISS", null], ["Qdrant", "qdrant"], ["Neo4j", "neo4j"], ["PostgreSQL", "postgresql"], ["MongoDB", "mongodb"], ["SQLite", "sqlite"], ["Redis", "redis"]]],
-  ["Backend", [["FastAPI", "fastapi"], ["Flask", "flask"], ["Streamlit", "streamlit"], ["Node.js", "nodedotjs"], ["Express", "express"], ["Clerk", "clerk"]]],
-  ["Frontend", [["Next.js", "nextdotjs"], ["React", "react"], ["Tailwind", "tailwindcss"], ["shadcn/ui", "shadcnui"], ["D3.js", "d3"], ["Pyodide", null]]],
-  ["Infra & tooling", [["Docker", "docker"], ["AWS", null], ["Vercel", "vercel"], ["Azure", null], ["Actions", "githubactions"], ["Jupyter", "jupyter"], ["Kaggle", "kaggle"], ["Puppeteer", "puppeteer"], ["Selenium", "selenium"], ["Manim", null]]],
+const STACK = [ // [label, logo file in assets/logos/ (see scripts/fetch-logos.mjs)] - every entry shows up in my public repos
+  ["ML & training", [["PyTorch", "pytorch"], ["TensorFlow", "tensorflow"], ["Keras", "keras"], ["scikit-learn", "scikitlearn"], ["Transformers", "huggingface"], ["Unsloth", "unsloth"], ["TRL", "huggingface"], ["OpenCV", "opencv"], ["Gymnasium", "gymnasium"]]],
+  ["LLMs & agents", [["LangGraph", "langgraph"], ["LangChain", "langchain"], ["CrewAI", "crewai"], ["MCP", "mcp"], ["Ollama", "ollama"], ["Groq", "groq"], ["OpenAI", "openai"], ["Gemini", "gemini"], ["Claude", "claude"], ["LiveKit", "livekit"]]],
+  ["Data & retrieval", [["pandas", "pandas"], ["NumPy", "numpy"], ["ChromaDB", "chroma"], ["FAISS", "meta"], ["Qdrant", "qdrant"], ["Neo4j", "neo4j"], ["PostgreSQL", "postgresql"], ["MongoDB", "mongodb"], ["SQLite", "sqlite"], ["Redis", "redis"]]],
+  ["Backend", [["FastAPI", "fastapi"], ["Flask", "flask"], ["Streamlit", "streamlit"], ["Node.js", "nodejs"], ["Express", "express"], ["Clerk", "clerk"]]],
+  ["Frontend", [["Next.js", "nextjs"], ["React", "react"], ["Tailwind", "tailwindcss"], ["shadcn/ui", "shadcnui"], ["D3.js", "d3js"], ["Pyodide", "pyodide"]]],
+  ["Infra & tooling", [["Docker", "docker"], ["AWS", "aws"], ["Vercel", "vercel"], ["Azure", "azure"], ["Actions", "githubactions"], ["Jupyter", "jupyter"], ["Kaggle", "kaggle"], ["Puppeteer", "puppeteer"], ["Selenium", "selenium"], ["Manim", "manim"]]],
 ];
 
 // ------------------------------------------------------------------ data
@@ -168,7 +184,11 @@ const langRows = otherSize / langTotal >= 0.001 ? [...langTop, ["Other", otherSi
 const avatars = {};
 for (const e of repoList.slice(0, 8)) {
   const url = e.owner.avatarUrl + (e.owner.avatarUrl.includes("?") ? "&" : "?") + "s=56";
-  const buf = Buffer.from(await (await fetch(url)).arrayBuffer());
+  const buf = await withRetry("avatar", async () => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
+    return Buffer.from(await res.arrayBuffer());
+  });
   avatars[e.name] = `data:image/png;base64,${buf.toString("base64")}`;
 }
 
@@ -543,15 +563,20 @@ ${STYLE}
 }
 
 // ------------------------------------------------------------------ toolbox card
-const iconCache = {};
-async function icon(slug, color) {
-  if (!slug) return null;
-  const key = slug + color;
-  if (!(key in iconCache)) {
-    const res = await fetch(`https://cdn.simpleicons.org/${slug}/${color.slice(1)}`);
-    iconCache[key] = res.ok ? `data:image/svg+xml;base64,${Buffer.from(await res.text()).toString("base64")}` : null;
+// Logos are vendored in assets/logos/, so this card never depends on a CDN being up.
+// Single-colour logos get a fixed colour; null means the theme's text colour, so black marks stay visible on dark.
+const MONO = { aws: null, groq: null, livekit: null, mcp: null, ollama: null, openai: null, express: null, shadcnui: null, vercel: null, clerk: "#6C47FF", qdrant: "#DC244C" };
+const NEAR_BLACK = /#(?:000|000000|010101|010001|1c3c3c)\b/gi; // flask, langgraph, neo4j and scikit-learn wordmarks
+function logo(key, t) {
+  const png = `assets/logos/${key}.png`, svgPath = `assets/logos/${key}.svg`;
+  if (existsSync(png)) return { uri: `data:image/png;base64,${readFileSync(png).toString("base64")}`, round: true };
+  if (!existsSync(svgPath)) { console.warn(`missing logo: ${key}`); return null; }
+  let svg = readFileSync(svgPath, "utf8").replace(NEAR_BLACK, t.text);
+  if (key in MONO) {
+    const ink = MONO[key] ?? t.text;
+    svg = svg.replace(/<svg\b[^>]*>/, (tag) => tag.replace(/\s(?:fill|color)="[^"]*"/g, "").replace(/^<svg/, `<svg fill="${ink}" color="${ink}"`));
   }
-  return iconCache[key];
+  return { uri: `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`, round: false };
 }
 
 async function toolbox(name) {
@@ -559,7 +584,7 @@ async function toolbox(name) {
   const W = 960;
   const perRow = 10, step = 74, tileS = 46, labelW = 150, gx = 40 + labelW;
   const rowsPer = STACK.map(([, items]) => Math.ceil(items.length / perRow));
-  const top = 300;
+  const top = Math.max(300, 144 + langRows.length * 26 + 44); // keep the language legend clear of the icon grid
   const H = top + rowsPer.reduce((acc, n) => acc + n * 78, 0) + STACK.length * 14 + 20;
   const toolCount = STACK.reduce((acc, [, items]) => acc + items.length, 0);
   let s = frame(t, W, H, ["Toolbox", "Languages & stack", `${toolCount} tools`]);
@@ -598,13 +623,15 @@ async function toolbox(name) {
     for (let j = 0; j < items.length; j++) {
       const [tool, slug] = items[j];
       const x = gx + (j % perRow) * step, y = y0 + Math.floor(j / perRow) * 78;
-      const img = await icon(slug, t.o1);
+      const img = logo(slug, t);
       s += `<g class="pop" ${delay(0.3 + g * 0.15 + j * 0.03)}>`;
       s += `<rect x="${x + (step - tileS) / 2 - 7}" y="${y}" width="${tileS}" height="${tileS}" rx="13" fill="${t.pill}" stroke="${t.border}"/>`;
-      const ix = x + (step - tileS) / 2 - 7;
+      const ix = x + (step - tileS) / 2 - 7, isz = 28, io = (tileS - isz) / 2;
+      const clip = `lg${g}-${j}-${name}`;
       s += img
-        ? `<image href="${img}" x="${ix + 12}" y="${y + 12}" width="22" height="22"/>`
-        : `<text x="${ix + tileS / 2}" y="${y + 30}" text-anchor="middle" font-size="${tool.length > 4 ? 16 : 14}" font-weight="800" fill="${t.o1}">${esc(tool.length <= 4 ? tool : tool[0])}</text>`;
+        ? (img.round ? `<clipPath id="${clip}"><rect x="${ix + io}" y="${y + io}" width="${isz}" height="${isz}" rx="7"/></clipPath>` : "") +
+          `<image href="${img.uri}" x="${ix + io}" y="${y + io}" width="${isz}" height="${isz}"${img.round ? ` clip-path="url(#${clip})"` : ""}/>`
+        :`<text x="${ix + tileS / 2}" y="${y + 30}" text-anchor="middle" font-size="${tool.length > 4 ? 16 : 14}" font-weight="800" fill="${t.o1}">${esc(tool.length <= 4 ? tool : tool[0])}</text>`;
       s += `<text x="${ix + tileS / 2}" y="${y + tileS + 16}" text-anchor="middle" font-size="11" fill="${t.text}">${esc(tool)}</text></g>`;
     }
     y0 += rowsPer[g] * 78 + 14;

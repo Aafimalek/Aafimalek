@@ -91,5 +91,3 @@ I use reinforcement learning to train small models to play games. The board is a
   <source media="(prefers-color-scheme: light)" srcset="assets/toolbox-light.svg">
   <img src="assets/toolbox-dark.svg" alt="Toolbox: language split across my public repos and 51 tools across ML, LLMs and agents, data and retrieval, backend, frontend and infra" width="100%">
 </picture>
-
-<p align="center"><sub>Building an AI product or hiring an AI engineer? <a href="mailto:aafimalek2023@gmail.com"><b>Say hi</b></a>. I reply faster than my RL agents converge.</sub></p>
